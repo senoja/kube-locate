@@ -1,0 +1,6 @@
+Package {
+    name: "klo"
+    version: "0.2.0"
+    entry: "klo.main"
+    toolchain: "0.0.22"
+}

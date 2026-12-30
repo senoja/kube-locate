@@ -1,0 +1,236 @@
+namespace klo
+
+/// A kubectl with two contexts. Commands that change the kubeconfig are logged to stderr.
+priv layer FakeKubectl(move contexts: str, move minikube_namespaces: str, move current: str): std.sys.Process needs { std.sys.Stdio } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let line = std.text.join(cmd.args, " ")
+        if line.starts_with("config set-context") || line.starts_with("config use-context") {
+            std.sys.Stdio.eprintln(line)
+            return answer("")
+        }
+        match line {
+            "config get-contexts -o=name" => answer(contexts)
+            "config current-context" => answer(current)
+            "get namespaces --no-headers -o=custom-columns=:.metadata.name --context=docker-desktop" => answer("default\nkube-system\nkube-public\n")
+            "get namespaces --no-headers -o=custom-columns=:.metadata.name --context=minikube" => answer(minikube_namespaces)
+            "config view --minify --context=docker-desktop -o=jsonpath={.contexts[0].context.namespace}" => answer("default")
+            "config view --minify --context=minikube -o=jsonpath={.contexts[0].context.namespace}" => answer("monitoring")
+            "config view --minify --context=kube-public -o=jsonpath={.contexts[0].context.namespace}" => answer("")
+            _ => std.sys.Output { status: .Code(1), stdout: "", stderr: "unexpected: $line" }
+        }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "" }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(code: u8) {}
+}
+
+priv layer MissingKubectl: std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        fail std.sys.IoError { kind: .NotFound, path: cmd.program.clone() }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "" }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(code: u8) {}
+}
+
+/// A 24-row terminal that logs its mode changes to stdout.
+priv layer FakeTty: std.sys.Tty needs { std.sys.Stdio } {
+    fn winsize(fd: std.os.Fd) -> std.sys.Winsize fails { std.sys.IoError } {
+        std.sys.Winsize { rows: 24, cols: 80, x_pixels: 0, y_pixels: 0 }
+    }
+    fn raw_mode(fd: std.os.Fd) -> std.sys.TtyMode fails { std.sys.IoError } {
+        std.sys.Stdio.write_out("<raw>")?
+        std.sys.TtyMode { words: [0; 9] }
+    }
+    fn restore(fd: std.os.Fd, mode: std.sys.TtyMode) fails { std.sys.IoError } {
+        std.sys.Stdio.write_out("<restored>")?
+    }
+}
+
+priv fn answer(stdout: str) -> std.sys.Output {
+    std.sys.Output { status: .Code(0), stdout: stdout.clone(), stderr: "" }
+}
+
+/// What one run left behind.
+struct Ran { status: u8, out: str, err: str }
+
+struct Setup {
+    keys: str = ""
+    tty: bool = true
+    contexts: str = "docker-desktop\nminikube\n"
+    minikube_namespaces: str = "default\nmonitoring\n"
+    current: str = "docker-desktop\n"
+}
+
+/// The authority `ran` needs to provide its own fakes.
+priv bundle Sealed = { std.sys.Stdio.Null, std.sys.Process.Test, FakeTty }
+
+priv fn ran(args: Vec<str>, setup: Setup) -> Ran needs { std.sys.Process, std.sys.Stdio, std.sys.Tty } fails { std.Malformed } {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(setup.tty)
+        std.sys.Stdio.Capture.feed_text(setup.keys)
+        let status = provide { FakeKubectl(setup.contexts.clone(), setup.minikube_namespaces.clone(), setup.current.clone()), FakeTty } { run(args) }
+        Ran { status, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? }
+    }
+}
+
+const CURSOR: str = "\x1b[5;1R"
+
+priv fn switched(context: str, ns: str) -> str {
+    "config set-context $context --namespace $ns\nconfig use-context $context\n"
+}
+
+test "help and too many arguments print usage" {
+    provide { Sealed } {
+        let cases: Vec<Vec<str>> = [["-h"], ["--help"], ["a", "b", "c"]]
+        for args in cases {
+            let r = ran(args, Setup {})?
+            assert r.status == 1
+            assert r.err.starts_with("usage: klo <context> <namespace>\n")
+        }
+    }
+}
+
+test "two arguments switch context and namespace" {
+    provide { Sealed } {
+        let r = ran(["minikube", "monitoring"], Setup {})?
+        assert r.status == 0
+        assert r.err == switched("minikube", "monitoring")
+        assert r.out == "Working in the \x1b[7m monitoring \x1b[m namespace of the \x1b[7m minikube \x1b[m context.\n"
+    }
+}
+
+test "names that do not exist change nothing" {
+    provide { Sealed } {
+        let cases = [
+            ("kube-system", "docker-desktop", "context \"kube-system\" does not exist: did you mean klo docker-desktop kube-system?\n"),
+            ("docker-deskop", "kube-system", "context \"docker-deskop\" does not exist\n"),
+            ("docker-desktop", "kube-sistem", "namespace \"kube-sistem\" does not exist in the docker-desktop context\n"),
+            ("docker-desktop", "monitoring", "namespace \"monitoring\" does not exist in the docker-desktop context\n"),
+            ("kube-system", "default", "context \"kube-system\" does not exist\n"),
+            ("minikube", "docker-desktop", "namespace \"docker-desktop\" does not exist in the minikube context\n"),
+        ]
+        for c in cases {
+            let r = ran([c.0.clone(), c.1.clone()], Setup {})?
+            assert r.status == 1
+            assert r.err == c.2
+        }
+    }
+}
+
+test "one argument is a context, then a namespace" {
+    provide { Sealed } {
+        assert ran(["minikube"], Setup {})?.err == switched("minikube", "monitoring")
+        assert ran(["kube-system"], Setup {})?.err == switched("docker-desktop", "kube-system")
+        let r = ran(["nonsense"], Setup {})?
+        assert r.status == 1
+        assert r.err == "context (or namespace in the current context) does not exist\n"
+    }
+}
+
+test "a context wins over a namespace and may have no namespace of its own" {
+    provide { Sealed } {
+        let r = ran(["kube-public"], contexts: "docker-desktop\nkube-public\n")?
+        assert r.status == 0
+        assert r.err == "config use-context kube-public\n"
+    }
+}
+
+test "current prints the context and namespace and changes nothing" {
+    provide { Sealed } {
+        for word in ["current", "c"] {
+            let r = ran([word.clone()], contexts: "docker-desktop\nc\ncurrent\n")?
+            assert r.status == 0
+            assert r.err == ""
+            assert r.out == "Working in the \x1b[7m default \x1b[m namespace of the \x1b[7m docker-desktop \x1b[m context.\n"
+        }
+        let unset = ran(["c"], current: "kube-public\n")?
+        assert unset.status == 0
+        assert unset.out == "Working in the \x1b[7m default \x1b[m namespace of the \x1b[7m kube-public \x1b[m context.\n"
+    }
+}
+
+test "a missing kubectl is reported" {
+    provide { std.sys.Stdio.Capture, MissingKubectl, FakeTty } {
+        assert run(["minikube"]) == 1
+        assert std.sys.Stdio.Capture.stderr_text()? == "could not find kubectl executable in path\n"
+    }
+}
+
+test "a failing kubectl is reported with its own error" {
+    provide { Sealed } {
+        let r = ran(["broken", "x"], contexts: "broken\n")?
+        assert r.status == 1
+        assert r.err.starts_with("unexpected: get namespaces")
+        assert r.err.ends_with("\ncould not invoke kubectl - is the cluster accessible?\n")
+    }
+}
+
+test "interactive keys pick a context and namespace" {
+    provide { Sealed } {
+        let cases = [
+            ("\r\r", switched("docker-desktop", "default")),
+            ("j\rk\r", switched("minikube", "default")),
+            ("\x1b[B\r\x1b[A\r", switched("minikube", "default")),
+            ("\x1bOB\r\x1bOA\r", switched("minikube", "default")),
+            ("k\r\r", switched("minikube", "monitoring")),
+            ("jj\r\r", switched("docker-desktop", "default")),
+            ("z\x1b[1;5H\r\x1b[C\n", switched("docker-desktop", "default")),
+            ("\x03", ""),
+            ("\r\x03", ""),
+            ("", ""),
+        ]
+        for c in cases {
+            let r = ran([], keys: "jk$CURSOR${c.0}")?
+            assert r.status == 0
+            assert r.err == c.1
+            assert r.out.contains("\x1b[?25h<restored>")
+        }
+    }
+}
+
+test "interactive redraws the list in place" {
+    provide { Sealed } {
+        let r = ran([], keys: "${CURSOR}j\x03")?
+        let first = "\x1b[5;1H\x1b[J\x1b[7m docker-desktop \x1b[m \r\n minikube \r\n"
+        let second = "\x1b[5;1H\x1b[J docker-desktop \r\n\x1b[7m minikube \x1b[m \r\n"
+        assert r.out == "<raw>\x1b[?25l\x1b[6n$first$second\x1b[5;1H\x1b[J\x1b[?25h<restored>"
+    }
+}
+
+test "interactive follows a scrolling terminal" {
+    provide { Sealed } {
+        let contexts = "docker-desktop\na\nb\nc\nd\ne\nf\ng\n"
+        assert ran([], keys: "\x1b[20;1R\x03", contexts: contexts)?.out.contains("\x1b[16;1H\x1b[J\x1b[?25h")
+        let tall = "docker-desktop\n"
+        for i in 0..40 { tall.push("c$i\n") }
+        assert ran([], keys: "\x1b[20;1R\x03", contexts: tall)?.out.contains("\x1b[1;1H\x1b[J\x1b[?25h")
+    }
+}
+
+test "interactive failures leave the terminal and kubeconfig alone" {
+    provide { Sealed } {
+        let piped = ran([], tty: false)?
+        assert piped.status == 1
+        assert piped.out == ""
+        assert piped.err == "interactive mode requires a terminal\n"
+
+        assert ran([], contexts: "\n")?.err == "no contexts found in the kubeconfig\n"
+
+        let empty = ran([], keys: "${CURSOR}j\r", minikube_namespaces: "\n")?
+        assert empty.status == 1
+        assert empty.err == "no namespaces found in the minikube context\n"
+        assert empty.out.ends_with("\x1b[?25h<restored>")
+
+        for report in ["", "\x1b[R", "\x1b[12R", "\x1b[12;", "nothing at all"] {
+            let r = ran([], keys: report.clone())?
+            assert r.status == 1
+            assert r.err == "could not read the cursor position\n"
+            assert r.out.ends_with("\x1b[?25h<restored>")
+        }
+    }
+}

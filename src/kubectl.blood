@@ -1,0 +1,44 @@
+namespace klo.kubectl
+
+pub fn contexts() -> Vec<str> needs { std.sys.Process } fails { klo.Error } {
+    lines(call(["config", "get-contexts", "-o=name"])?)
+}
+
+pub fn current_context() -> str needs { std.sys.Process } fails { klo.Error } {
+    call(["config", "current-context"])?.trim()
+}
+
+pub fn namespaces(context: str) -> Vec<str> needs { std.sys.Process } fails { klo.Error } {
+    lines(call(["get", "namespaces", "--no-headers", "-o=custom-columns=:.metadata.name", "--context=$context"])?)
+}
+
+/// The namespace the kubeconfig records for `context`, empty when it sets none.
+pub fn namespace_of(context: str) -> str needs { std.sys.Process } fails { klo.Error } {
+    call(["config", "view", "--minify", "--context=$context", "-o=jsonpath={.contexts[0].context.namespace}"])?.trim()
+}
+
+/// Points kubectl at `choice`. `kubectl config set-context` creates any context it does not know,
+/// so both names must already be known to exist.
+pub fn switch_to(choice: klo.Choice) needs { std.sys.Process } fails { klo.Error } {
+    if !choice.ns.is_empty() {
+        let _ = call(["config", "set-context", choice.context.clone(), "--namespace", choice.ns.clone()])?
+    }
+    let _ = call(["config", "use-context", choice.context.clone()])?
+}
+
+priv fn lines(text: str) -> Vec<str> {
+    [line.trim() for line in text.lines() if !line.trim().is_empty()]
+}
+
+priv fn call(move args: Vec<str>) -> str needs { std.sys.Process } fails { klo.Error } {
+    let cmd = std.sys.command("kubectl")
+    cmd.args = args
+    try {
+        std.sys.Process.run(cmd)?.stdout
+    } catch {
+        std.sys.IoError { .. } => fail klo.Error { message: "could not find kubectl executable in path" }
+        std.sys.Nonzero { output } => fail klo.Error {
+            message: "${output.stderr}\ncould not invoke kubectl - is the cluster accessible?"
+        }
+    }
+}
