@@ -62,6 +62,7 @@ Needs macOS 15 or later. Intel Macs need AVX2 (2013 or later).
 
 ```shell
 brew tap senoja/formulas
+brew trust --formula senoja/formulas/kube-locate
 brew install kube-locate
 ```
 
