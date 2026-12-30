@@ -56,6 +56,8 @@ Download the latest release and source for linux and MacOS in the [GitHub releas
 
 ### MacOS
 
+Needs macOS 15 or later. Intel Macs need AVX2 (2013 or later).
+
 #### Homebrew
 
 ```shell
@@ -66,15 +68,25 @@ brew install kube-locate
 #### curl
 
 ```shell
-curl -L https://github.com/senoja/kube-locate/releases/download/v0.1.0/kube-locate-v0.1.0-x86_64-apple-darwin.tar.gz | tar xz -C /usr/local/bin
+# Apple silicon
+curl -L https://github.com/senoja/kube-locate/releases/download/v0.2.0/kube-locate-v0.2.0-aarch64-apple-darwin.tar.gz | tar xz -C /usr/local/bin
+
+# Intel
+curl -L https://github.com/senoja/kube-locate/releases/download/v0.2.0/kube-locate-v0.2.0-x86_64-apple-darwin.tar.gz | tar xz -C /usr/local/bin
 ```
 
 ### Linux
 
+Needs AVX2 on x86_64, or Armv8.2 on arm64.
+
 #### curl
 
 ```shell
-curl -L https://github.com/senoja/kube-locate/releases/download/v0.1.0/kube-locate-v0.1.0-x86_64-unknown-linux-musl.tar.gz | tar xz -C /usr/local/bin
+# x86_64
+curl -L https://github.com/senoja/kube-locate/releases/download/v0.2.0/kube-locate-v0.2.0-x86_64-unknown-linux-musl.tar.gz | tar xz -C /usr/local/bin
+
+# arm64
+curl -L https://github.com/senoja/kube-locate/releases/download/v0.2.0/kube-locate-v0.2.0-aarch64-unknown-linux-musl.tar.gz | tar xz -C /usr/local/bin
 ```
 
 ## Building
