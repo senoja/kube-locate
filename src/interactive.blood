@@ -1,0 +1,155 @@
+namespace klo.interactive
+
+@derive(Copy, Eq, Show)
+pub enum Key { Up, Down, Enter, Cancel, Other }
+
+/// Bytes read from the terminal and not yet decoded.
+pub struct Input {
+    priv bytes: std.bytes.Bytes
+    priv at: u64
+}
+
+pub fn Input.new() -> Input {
+    Input { bytes: std.bytes.Bytes.new(), at: 0 }
+}
+
+/// The next byte, or `.None` at the end of input.
+pub fn Input.next_byte(mut input: Input) -> Option<u8> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if input.at == input.bytes.len() {
+        input.bytes.clear()
+        input.at = 0
+        if std.sys.Stdio.read_in(mut input.bytes)? == 0 { return .None }
+    }
+    let b = input.bytes.view_of()[input.at]
+    input.at += 1
+    .Some(b)
+}
+
+/// The next key press. An escape sequence is consumed whole, so its tail is never read as a key.
+pub fn Input.next_key(mut input: Input) -> Key needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(first) = input.next_byte()? else { return .Cancel }
+    match first {
+        0x03 => .Cancel
+        '\r' | '\n' => .Enter
+        'j' => .Down
+        'k' => .Up
+        0x1b => {
+            let .Some(kind) = input.next_byte()? else { return .Cancel }
+            if kind != '[' && kind != 'O' { return .Other }
+            while input.next_byte()? is .Some(b) {
+                if b >= 0x40 && b <= 0x7e {
+                    return if b == 'A' { .Up } else if b == 'B' { .Down } else { .Other }
+                }
+            }
+            .Cancel
+        }
+        _ => .Other
+    }
+}
+
+/// Reads the terminal's `ESC [ row ; column R` report, skipping anything typed ahead of it.
+pub fn Input.cursor_report(mut input: Input) -> (u64, u64) needs { std.sys.Stdio } fails { std.sys.IoError, klo.Error } {
+    while input.next_byte()? is .Some(b) {
+        if b == 0x1b { break }
+    }
+    let text = ""
+    while input.next_byte()? is .Some(b) {
+        if b == 'R' {
+            let parts = text.split(";")
+            if parts.len() != 2 || !parts[0].starts_with("[") { break }
+            return try {
+                (std.num.parse_u64(parts[0].replace("[", ""))?, std.num.parse_u64(parts[1])?)
+            } catch {
+                std.Malformed { .. } => fail no_cursor()
+                std.Overflow { .. } => fail no_cursor()
+            }
+        }
+        if b >= 0x80 { break }
+        text.push(std.text.from_utf8([b]) ?? "")
+    }
+    fail no_cursor()
+}
+
+priv fn no_cursor() -> klo.Error {
+    klo.Error { message: "could not read the cursor position" }
+}
+
+/// Lets the user pick a context and then a namespace in it; `.None` when they give up.
+pub fn choose() -> Option<klo.Choice> needs { std.sys.Process, std.sys.Stdio, std.sys.Tty } fails { klo.Error } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+        fail klo.Error { message: "interactive mode requires a terminal" }
+    }
+    let contexts = klo.kubectl.contexts()?
+    if contexts.is_empty() {
+        fail klo.Error { message: "no contexts found in the kubeconfig" }
+    }
+    let current = klo.kubectl.current_context()?
+    let namespaces = klo.kubectl.namespaces(current)?
+    let ns = klo.kubectl.namespace_of(current)?
+
+    let stdin = std.os.from_raw(0)
+    defer { let _ = std.os.into_raw(move stdin) }
+    try {
+        let mode = std.sys.Tty.raw_mode(stdin)?
+        defer std.sys.Tty.restore(stdin, mode)?
+        defer std.sys.Stdio.write_out("\x1b[?25h")?
+        std.sys.Stdio.write_out("\x1b[?25l\x1b[6n")?
+        let input = Input.new()
+        let (row, column) = input.cursor_report()?
+        let height = std.sys.Tty.winsize(stdin)?.rows.to_u64()
+
+        let .Some(c) = pick(mut input, row, column, height, contexts, current)? else { return .None }
+        let context = contexts[c].clone()
+        if context != current {
+            namespaces = klo.kubectl.namespaces(context)?
+            ns = klo.kubectl.namespace_of(context)?
+        }
+        if namespaces.is_empty() {
+            fail klo.Error { message: "no namespaces found in the $context context" }
+        }
+        let .Some(n) = pick(mut input, row, column, height, namespaces, ns)? else { return .None }
+        .Some(klo.Choice { context, ns: namespaces[n].clone() })
+    } catch {
+        std.sys.IoError { .. } => fail klo.Error { message: "could not use the terminal" }
+        _ => ?
+    }
+}
+
+/// Draws `items` from the given cell with `start` highlighted and returns the index picked.
+pub fn pick(mut input: Input, row: u64, column: u64, height: u64, items: Vec<str>, start: str) -> Option<u64> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let at: u64 = 0
+    for i in 0..items.len() {
+        if items[i] == start { at = i }
+    }
+    std.sys.Stdio.write_out("${clear_from(row, column)}${render(items, at)}")?
+
+    let end = row + items.len()
+    let scrolled = if end > height { end - height } else { 0 }
+    let top = if row > scrolled { row - scrolled } else { 1 }
+    let clear = clear_from(top, column)
+    loop {
+        let key = input.next_key()?
+        match key {
+            .Up => { at = if at == 0 { items.len() - 1 } else { at - 1 } }
+            .Down => { at = (at + 1) % items.len() }
+            .Enter | .Cancel => {
+                std.sys.Stdio.write_out(clear)?
+                return if key == .Enter { .Some(at) } else { .None }
+            }
+            .Other => continue
+        }
+        std.sys.Stdio.write_out("$clear${render(items, at)}")?
+    }
+}
+
+priv fn clear_from(row: u64, column: u64) -> str {
+    "\x1b[$row;${column}H\x1b[J"
+}
+
+priv fn render(items: Vec<str>, at: u64) -> str {
+    let out = ""
+    for i in 0..items.len() {
+        out.push(if i == at { "\x1b[7m ${items[i]} \x1b[m \r\n" } else { " ${items[i]} \r\n" })
+    }
+    out
+}

@@ -5,10 +5,11 @@ An interactive CLI to navigate Kubernetes contexts and namespaces.
 ```
 usage: klo <context> <namespace>
            <context | namespace-in-current-context>
+           current | c (print the current context and namespace)
            (no arguments for interactive mode)
 ```
 
-I'm working on this tool as a project to work on while learning Rust. I still have a lot to learn, but I think this should be useful in its current form for MacOS and Linux. I regularly use [kubectx and kubens](https://github.com/ahmetb/kubectx/) from the command line (thank you @ahmetb!), but always wished it worked a bit differently.
+Written in [Blood](https://github.com/anomalyco/blood) for MacOS and Linux; the only thing it needs at runtime is `kubectl` on your path. I regularly use [kubectx and kubens](https://github.com/ahmetb/kubectx/) from the command line (thank you @ahmetb!), but always wished it worked a bit differently.
 
 ### Interactive Mode
 
@@ -32,6 +33,21 @@ For quickly switching contexts or namespaces provide 1 argument: the desired con
 klo docker-desktop
 
 klo kube-system
+```
+
+To see where you are:
+```shell
+klo current
+
+klo c
+```
+
+If a context or namespace is itself named `current` or `c`, use the two argument form to switch to it.
+
+Both names are checked before anything is changed. A misspelled name, or the two arguments the wrong way round, is reported and your kubeconfig is left alone.
+```shell
+klo kube-system docker-desktop
+context "kube-system" does not exist: did you mean klo docker-desktop kube-system?
 ```
 
 ## Installation
@@ -59,6 +75,16 @@ curl -L https://github.com/senoja/kube-locate/releases/download/v0.1.0/kube-loca
 
 ```shell
 curl -L https://github.com/senoja/kube-locate/releases/download/v0.1.0/kube-locate-v0.1.0-x86_64-unknown-linux-musl.tar.gz | tar xz -C /usr/local/bin
+```
+
+## Building
+
+Needs Blood (the version pinned in `package.blood`) and Clang 16+.
+
+```shell
+make build   # build ./klo
+make check   # tests, type check and lint
+make release # tarballs for macOS and Linux in ./dist (Apple silicon Mac with Docker)
 ```
 
 ## Ideas

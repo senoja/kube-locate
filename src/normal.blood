@@ -1,0 +1,38 @@
+namespace klo.normal
+
+/// Resolves `klo <context> <namespace>`.
+pub fn resolve_pair(context: str, ns: str) -> klo.Choice needs { std.sys.Process } fails { klo.Error } {
+    let contexts = klo.kubectl.contexts()?
+    if !contexts.contains(context) {
+        let hint = if contexts.contains(ns) && has_namespace(ns, context) {
+            ": did you mean klo $ns $context?"
+        } else {
+            ""
+        }
+        fail klo.Error { message: "context \"$context\" does not exist$hint" }
+    }
+    if !klo.kubectl.namespaces(context)?.contains(ns) {
+        fail klo.Error { message: "namespace \"$ns\" does not exist in the $context context" }
+    }
+    klo.Choice { context: context.clone(), ns: ns.clone() }
+}
+
+/// Resolves `klo <context | namespace-in-current-context>`. A context wins over a namespace.
+pub fn resolve_name(name: str) -> klo.Choice needs { std.sys.Process } fails { klo.Error } {
+    if klo.kubectl.contexts()?.contains(name) {
+        return klo.Choice { context: name.clone(), ns: klo.kubectl.namespace_of(name)? }
+    }
+    let current = klo.kubectl.current_context()?
+    if !klo.kubectl.namespaces(current)?.contains(name) {
+        fail klo.Error { message: "context (or namespace in the current context) does not exist" }
+    }
+    klo.Choice { context: current, ns: name.clone() }
+}
+
+priv fn has_namespace(context: str, name: str) -> bool needs { std.sys.Process } {
+    try {
+        klo.kubectl.namespaces(context)?.contains(name)
+    } catch {
+        klo.Error { .. } => false
+    }
+}

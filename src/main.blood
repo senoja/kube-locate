@@ -1,0 +1,58 @@
+namespace klo
+
+const USAGE: str = "usage: klo <context> <namespace>\n           <context | namespace-in-current-context>\n           current | c (print the current context and namespace)\n           (no arguments for interactive mode)"
+
+/// A failure, worded for the user.
+@derive(Eq, Show)
+pub struct Error {
+    pub message: str
+}
+
+/// A context and the namespace to use in it. An empty namespace leaves the context's own unset.
+@derive(Eq, Show)
+pub struct Choice {
+    pub context: str
+    pub ns: str
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Tty } {
+    run(std.os.args())
+}
+
+/// Runs klo with `args`, which exclude the program name, and returns the exit status.
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Tty } {
+    if args.len() > 2 || (args.len() > 0 && (args[0] == "-h" || args[0] == "--help")) {
+        std.sys.Stdio.eprintln(USAGE)
+        return 1
+    }
+    try {
+        if args.len() == 1 && (args[0] == "current" || args[0] == "c") {
+            let context = klo.kubectl.current_context()?
+            let ns = klo.kubectl.namespace_of(context)?
+            print_place(context, if ns.is_empty() { "default" } else { ns })?
+            return 0
+        }
+        let choice: Option<Choice> = if args.len() == 0 {
+            klo.interactive.choose()?
+        } else if args.len() == 1 {
+            .Some(klo.normal.resolve_name(args[0])?)
+        } else {
+            .Some(klo.normal.resolve_pair(args[0], args[1])?)
+        }
+        if choice is .Some(c) {
+            klo.kubectl.switch_to(c)?
+            print_place(c.context, c.ns)?
+        }
+        0
+    } catch {
+        Error { message } => {
+            std.sys.Stdio.eprintln(message)
+            1
+        }
+        std.sys.IoError { .. } => 1
+    }
+}
+
+priv fn print_place(context: str, ns: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("Working in the \x1b[7m $ns \x1b[m namespace of the \x1b[7m $context \x1b[m context.\n")?
+}
